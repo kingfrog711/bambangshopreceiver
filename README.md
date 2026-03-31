@@ -1,6 +1,9 @@
 # BambangShop Receiver App
 Tutorial and Example for Advanced Programming 2024 - Faculty of Computer Science, Universitas Indonesia
 
+Name: Gunata Prajna Putra Sakri
+NPM: 2406453461
+
 ---
 
 ## About this Project
@@ -86,4 +89,38 @@ This is the place for you to write reflections:
 
 #### Reflection Subscriber-1
 
+**1. Why do we use RwLock<> instead of Mutex<>?**
+
+Both `RwLock` and `Mutex` give you thread-safe access to shared data, but they differ in how many threads can access simultaneously. `Mutex` is exclusive — only one thread can hold the lock at a time, even for reads. `RwLock` allows many concurrent readers but ensures exclusive access for writes.
+
+For `NOTIFICATIONS: RwLock<Vec<Notification>>`, the most common operation is reading — every time someone hits `GET /`, `list_all_as_string()` calls `NOTIFICATIONS.read()`. With `Mutex`, those read requests would queue up behind each other even though there's no actual conflict between them. With `RwLock`, multiple `GET /` requests can run simultaneously. Only `POST /receive` needs a write lock via `NOTIFICATIONS.write()`. Using `Mutex` here would be unnecessarily restrictive and would hurt throughput for a read-heavy workload like this.
+
+**2. Why can't Rust mutate a static variable the way Java can?**
+
+In Java, you can just write `SomeClass.staticField = value` and the compiler won't stop you — but that can easily cause data races if two threads do it at the same time. Java leaves it to you to add `synchronized` or `volatile` if you care.
+
+Rust takes a stricter approach: mutable global state is `unsafe` by default because the compiler can't statically guarantee no two threads will write to it simultaneously. That's why `lazy_static!` exists — it forces you to wrap mutable data in a thread-safe type (`RwLock`, `Mutex`, `DashMap`, etc.) so that the safety guarantee is encoded in the type system, not left as a runtime concern. In my `NotificationRepository`, I had to write `NOTIFICATIONS.write().unwrap()` explicitly to get mutable access, and Rust verifies that only one writer can hold that lock at a time. It's more verbose than Java, but it makes data races impossible at compile time rather than catching them (maybe) at runtime.
+
+---
+
 #### Reflection Subscriber-2
+
+**1. Did you explore parts outside the tutorial steps, like src/lib.rs?**
+
+Yes, I looked at `src/lib.rs` carefully since my service code depended on it. A few things I found interesting:
+
+- `REQWEST_CLIENT` is a `lazy_static` singleton — one shared HTTP client across all requests. This is intentional; reusing a client is more efficient than creating a new one per request since it reuses connection pools.
+- `APP_CONFIG` uses Figment to merge `Serialized::defaults(AppConfig::default())` with `Env::prefixed("APP_")`. This means any `.env` variable like `APP_PUBLISHER_ROOT_URL` automatically overrides the default. It's a clean pattern — the struct's `Default` impl acts as the fallback, and environment variables layer on top.
+- The `Result<T>` type alias points to `Custom<Json<ErrorResponse>>`, so every service function that returns `Result` is actually returning a Rocket-compatible HTTP response with a proper status code and JSON body. This is why `compose_error_response()` works cleanly across all layers without extra boilerplate.
+
+**2. How does Observer pattern help with adding more subscribers? What about multiple Main app instances?**
+
+Adding a new receiver instance is effortless. I just run the same binary on a new port, adjust the `.env` file, and call `POST /subscribe/{product_type}` once. The publisher's `SUBSCRIBERS` DashMap picks it up immediately — no code changes, no restarts. This is exactly what the Observer pattern is supposed to do: subscribers can be added or removed dynamically without touching the publisher's internals. It's open for extension.
+
+For multiple Main app instances, it gets harder. Each publisher instance has its own `SUBSCRIBERS` DashMap in memory. If a receiver subscribes to publisher-1, publisher-2 has no idea it exists. Any event on publisher-2 won't reach that receiver. To handle this properly, you'd need a shared external store (like Redis) for the subscriber list, or a message broker (like Kafka) to synchronize events across instances. The current in-process singleton design doesn't scale horizontally without that.
+
+**3. Did you write tests or enhance the Postman collection?**
+
+I used the provided Postman collection to manually test the full notification flow: subscribe a receiver to a product type, create/publish/delete a product on the publisher, then check `GET /` on the receiver to confirm the notification arrived. This end-to-end test confirmed the thread-based HTTP push from the publisher was working correctly.
+
+I haven't written automated Rust unit tests yet for this module, but I can see it being useful — especially for the `NotificationRepository` functions, which are pure logic (add, list) and easy to test in isolation. For the group project, setting up automated Postman tests for the API contracts would help catch regressions early when multiple people are working on the same endpoints.
